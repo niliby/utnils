@@ -1,0 +1,124 @@
+#!/bin/bash
+# safe-replace v1.0 by niliby (https://niliby.eu)
+# Part of https://github.com/niliby/utnils
+
+set -euo pipefail
+
+if [[ $(id -u) -ne 0 ]]; then
+    echo "This script must be run as root" >&2
+    exit 1
+fi
+
+with=""
+command=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --help|-h)
+            s="Usage:\n"
+            s="$s  $0 [options] <file to be replaced>\n"
+            s="$s  Options:\n"
+            s="$s    --with <file path>\tRequired; the file to replace it with\n"
+            s="$s    --command <command>\tCommand to run after the replacing (and reverting) is done, as a single string\n"
+            s="$s  $0 --disarm"
+            echo -e "$s"
+            exit 0
+            ;;
+        --disarm|-d)
+            rm -rf /var/lib/utnils-safe-replace
+            systemctl stop utnils-safe-replace-* || true
+            exit 0
+            ;;
+        --with|-w)
+            if [[ -z "${2:-}" ]]; then
+                echo "No file path provided after $1 flag" >&2
+                exit 1
+            fi
+            if [[ ! -f "$2" ]]; then
+                echo "File provided after $1 flag does not exist" >&2
+                exit 1
+            fi
+            with="$2"
+            shift 2
+            ;;
+        --command|-c)
+            if [[ -z "${2:-}" ]]; then
+                echo "No command provided after $1 flag" >&2
+                exit 1
+            fi
+            if [[ "$2" == "reboot" || "$2" == "systemctl reboot" ]]; then
+                echo "You tried to make the post-replace command reboot the device. This would cause the revert timer to disappear and create a risk of getting locked out, defeating the purpose of using this tool. Aborting." >&2
+                exit 1
+            fi
+            command="$2"
+            shift 2
+            ;;
+        --)
+            shift
+            break;
+            ;;
+        -*)
+            echo "No such option as $1" >&2
+            exit 1
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [[ -z "${with:-}" ]]; then
+    echo "The --with flag was not provided" >&2
+    exit 1
+fi
+
+if [[ -z "${1:-}" ]]; then
+    echo "Specify the path of the file to be replaced" >&2
+    exit 1
+fi
+
+if [[ ! -f "$1" ]]; then
+    echo "The provided file does not exist"
+    exit 1
+fi
+
+target="$(realpath -- "$1")"
+ident="$(date +%Y%m%d-%H%M%S)-$$-$(shuf -i 1000-9999 -n 1)"
+mkdir -p /var/lib/utnils-safe-replace
+
+cat <<"EOF" > /var/lib/utnils-safe-replace/"$ident".sh
+#!/bin/bash
+set -e
+if [[ ! -f /var/lib/utnils-safe-replace/"$1" ]]; then
+    exit 0;
+fi
+cp -- /var/lib/utnils-safe-replace/"$1".previous "$2"
+rm -- /var/lib/utnils-safe-replace/"$1"{,.sh,.previous}
+rm -rf /var/lib/utnils-safe-replace
+if [[ -n "$3" ]]; then
+    /bin/bash -c "$3"
+fi
+EOF
+chmod u+x /var/lib/utnils-safe-replace/"$ident".sh
+
+# making sure we can definitely write there because otherwise things could get ugly
+echo "you should not be seeing this probably" >> /var/lib/utnils-safe-replace/"$ident"
+rm -- /var/lib/utnils-safe-replace/"$ident"
+
+cp -- "$target" /var/lib/utnils-safe-replace/"$ident".previous
+
+systemd-run \
+    --unit="utnils-safe-replace-$ident" \
+    --description="Safely replacing $target" \
+    --on-active=180s \
+    --collect \
+    --no-block \
+    /var/lib/utnils-safe-replace/"$ident".sh "$ident" "$target" "${command:-}"
+
+cp -- "$with" "$target"
+
+if [[ -n "$command" ]]; then
+    /bin/bash -c "$command"
+fi
+
+echo "hewwo" >> /var/lib/utnils-safe-replace/"$ident"
