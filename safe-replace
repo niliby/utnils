@@ -1,6 +1,7 @@
 #!/bin/bash
 # safe-replace v1.0 by niliby (https://niliby.eu)
 # Part of https://github.com/niliby/utnils
+# Licensed under the GNU LGPL (https://github.com/niliby/utnils/blob/main/LICENSE)
 
 set -euo pipefail
 
